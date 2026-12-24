@@ -6,10 +6,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.media.MediaPlayer
+import android.webkit.MimeTypeMap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +35,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -59,6 +65,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.izrecorder.data.Backup
 import com.izrecorder.data.Recording
 import com.izrecorder.data.RecordingRepository
 import com.izrecorder.data.Section
@@ -114,6 +122,10 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
         position = ms.toInt()
     }
 
+    val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(audioMime(r))) { uri ->
+        if (uri != null) Backup.saveAudio(context, r, uri)
+    }
+    var shareMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -126,7 +138,23 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                 },
                 actions = {
                     IconButton(onClick = { copyText(context, r) }) { Icon(Icons.Default.ContentCopy, "Копировать текст") }
-                    IconButton(onClick = { shareText(context, r) }) { Icon(Icons.Default.Share, "Поделиться текстом") }
+                    Box {
+                        IconButton(onClick = { shareMenu = true }) { Icon(Icons.Default.Share, "Поделиться") }
+                        DropdownMenu(expanded = shareMenu, onDismissRequest = { shareMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Поделиться текстом") },
+                                onClick = { shareMenu = false; shareText(context, r) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Поделиться аудио") },
+                                onClick = { shareMenu = false; shareAudio(context, r) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Сохранить аудио в файл") },
+                                onClick = { shareMenu = false; saveAudio.launch(r.audioFile) },
+                            )
+                        }
+                    }
                     IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, "Удалить") }
                 },
             )
@@ -251,4 +279,21 @@ private fun copyText(context: android.content.Context, r: Recording) {
 private fun shareText(context: android.content.Context, r: Recording) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, transcriptText(r))
     context.startActivity(Intent.createChooser(send, "Поделиться расшифровкой"))
+}
+
+private fun audioMime(r: Recording): String =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(r.audioFile.substringAfterLast('.').lowercase())
+        ?.takeIf { it.startsWith("audio/") || it == "application/ogg" } ?: "application/octet-stream"
+
+private fun shareAudio(context: android.content.Context, r: Recording) {
+    val file = RecordingRepository.audioFile(r)
+    if (!file.exists()) {
+        Toast.makeText(context, "Аудиофайл не найден", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val send = Intent(Intent.ACTION_SEND).setType(audioMime(r)).putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri(null, uri)
+    context.startActivity(Intent.createChooser(send, "Поделиться аудио"))
 }

@@ -1,6 +1,7 @@
 package com.izrecorder.data
 
 import android.content.Context
+import com.izrecorder.transcribe.Transcriber
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -79,6 +80,7 @@ object RecordingRepository {
             metaFile(r.section, r.id).delete()
             _all.value = _all.value.filterNot { it.id == r.id }
         }
+        Transcriber.cancel(r.id)
     }
 
     /** Переносит запись из «Входящих» в «Диктофон», чтобы она не удалялась. */
@@ -105,9 +107,10 @@ object RecordingRepository {
 
 /**
  * Если приложение было убито посреди записи, аудиофайл (OGG) остаётся без метаданных.
- * Подхватываем такие файлы, чтобы запись не потерялась.
+ * Подхватываем такие файлы, чтобы запись не потерялась. Возвращает число найденных файлов.
  */
-fun RecordingRepository.recoverOrphans() {
+fun RecordingRepository.recoverOrphans(): Int {
+    var recovered = 0
     val known = all.value.map { it.audioFile to it.section }.toSet()
     for (section in Section.entries) {
         dir(section).listFiles().orEmpty()
@@ -123,6 +126,8 @@ fun RecordingRepository.recoverOrphans() {
                         title = "Восстановленная запись",
                     )
                 )
+                recovered++
             }
     }
+    return recovered
 }

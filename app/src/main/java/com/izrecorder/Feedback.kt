@@ -27,6 +27,11 @@ object Feedback {
         if (ms > 0) vibrate(context, VibrationEffect.createWaveform(longArrayOf(0, ms, 300, ms), -1))
     }
 
+    /** Микрофон снова работает: одна короткая. */
+    fun micRestored(context: Context) {
+        vibrate(context, VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
     /** Ошибка: три коротких. */
     fun error(context: Context) {
         vibrate(context, VibrationEffect.createWaveform(longArrayOf(0, 150, 150, 150, 150, 150), -1))

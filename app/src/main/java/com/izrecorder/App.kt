@@ -30,7 +30,7 @@ class App : Application() {
         const val CHANNEL_TRANSCRIBING = "transcribing"
         private const val PROBLEM_ID = 2
 
-        fun notifyProblem(context: Context, message: String) {
+        fun notifyProblem(context: Context, message: String, title: String = "запись не началась") {
             if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             val open = PendingIntent.getActivity(
                 context, 1, Intent(context, MainActivity::class.java),
@@ -38,7 +38,7 @@ class App : Application() {
             )
             val n = NotificationCompat.Builder(context, CHANNEL_PROBLEMS)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("IZ Recorder: запись не началась")
+                .setContentTitle("IZ Recorder: $title")
                 .setContentText(message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(open)
@@ -52,8 +52,10 @@ class App : Application() {
         super.onCreate()
         Settings.init(this)
         RecordingRepository.init(this)
-        if (!RecorderService.isRecording) RecordingRepository.recoverOrphans()
         createChannels()
+        if (!RecorderService.isRecording && RecordingRepository.recoverOrphans() > 0) {
+            notifyProblem(this, "Приложение закрылось посреди записи. Записанная часть сохранена.", "запись прервалась")
+        }
 
         RecordingRepository.cleanupInbox(Settings.current.inboxRetentionDays)
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(

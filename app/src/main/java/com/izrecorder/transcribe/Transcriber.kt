@@ -26,6 +26,22 @@ import java.io.File
 object Transcriber {
     private const val WORK_NAME = "transcribe"
 
+    private val activeLock = Any()
+    private var activeId: String? = null
+
+    /** Прерывает расшифровку записи [id], если она идёт прямо сейчас (например, запись удалили). */
+    fun cancel(id: String) = synchronized(activeLock) {
+        if (activeId == id) WhisperLib.abort()
+    }
+
+    internal fun begin(id: String) = synchronized(activeLock) { activeId = id }
+
+    /** После отмены одной записи флаг сбрасывается, чтобы не сорвать расшифровку следующей. */
+    internal fun end(workerStopped: Boolean) = synchronized(activeLock) {
+        activeId = null
+        if (!workerStopped) WhisperLib.resetAbort()
+    }
+
     /** Ставит в очередь обработку всех нерасшифрованных записей. */
     fun enqueue(context: Context) {
         val request = OneTimeWorkRequestBuilder<TranscribeWorker>()
@@ -114,6 +130,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
                     }
                     stalls.edit().remove(MODEL_FAIL_KEY).apply()
                 }
+                Transcriber.begin(next.id)
                 val finished = try {
                     process(next)
                 } catch (e: Exception) {
@@ -123,6 +140,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
                     }
                     pcmFile(next).delete()
                     true
+                } finally {
+                    Transcriber.end(isStopped)
                 }
                 if (!finished) {
                     if (!isStopped) Transcriber.enqueue(context)
@@ -224,6 +243,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
 
         while (doneMs < totalMs) {
             if (isStopped) return false
+            if (isDeleted(start)) return dropDeleted(start)
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             if (!foreground && elapsed > 30_000 && elapsed + CHUNK_MS * speedRatio * 1.5 > BUDGET_MS) return false
             updateNotification("Готово ${doneMs * 100 / totalMs.coerceAtLeast(1)}%")
@@ -258,6 +278,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
             val n = WhisperLib.transcribe(ctx, samples, settings.language, threads, listener)
             if (n < 0) {
                 if (isStopped) return false
+                if (isDeleted(start)) return dropDeleted(start)
                 throw IllegalStateException("Ошибка распознавания")
             }
             speedRatio = (SystemClock.elapsedRealtime() - chunkStarted).toDouble() / chunkMs
@@ -286,6 +307,15 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
         }
         stalls.edit().remove(start.id).apply()
         pcm.delete()
+        return true
+    }
+
+    private fun isDeleted(r: Recording) = RecordingRepository.get(r.id) == null
+
+    /** Запись удалили во время расшифровки: убираем временные данные и переходим к следующей. */
+    private fun dropDeleted(r: Recording): Boolean {
+        pcmFile(r).delete()
+        Transcriber.stallPrefs(applicationContext).edit().remove(r.id).apply()
         return true
     }
 

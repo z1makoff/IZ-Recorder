@@ -6,6 +6,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings as SysSettings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import com.izrecorder.Feedback
 import com.izrecorder.Settings
 import com.izrecorder.WhisperModel
+import com.izrecorder.data.Backup
+import com.izrecorder.data.BackupState
 import com.izrecorder.transcribe.ModelManager
 import com.izrecorder.transcribe.ModelState
 import com.izrecorder.transcribe.Transcriber
@@ -134,6 +138,10 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
             Text("Записи раздела «Диктофон» не удаляются никогда.", style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider()
+            Header("Резервная копия")
+            BackupSection()
+
+            HorizontalDivider()
             Header("Расшифровка")
             Text("Язык")
             ChoiceChips(listOf("auto", "en", "ru"), s.language, label = {
@@ -177,6 +185,36 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
             Text(instructions(s.pressCount), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(32.dp))
         }
+    }
+}
+
+@Composable
+private fun BackupSection() {
+    val context = LocalContext.current
+    val state by Backup.state.collectAsState()
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) Backup.export(context, uri)
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) Backup.restore(context, uri)
+    }
+    val running = state is BackupState.Running
+    Text(
+        "Все записи с расшифровками в одном ZIP-файле. Записи хранятся только на этом телефоне и пропадут " +
+            "при удалении приложения, поэтому держите копию на компьютере или в облаке. " +
+            "При восстановлении записи, которые уже есть, не меняются.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { export.launch(Backup.suggestedName()) }, enabled = !running) { Text("Сохранить копию") }
+        OutlinedButton(
+            onClick = { restore.launch(arrayOf("application/zip", "application/octet-stream")) }, enabled = !running,
+        ) { Text("Восстановить") }
+    }
+    when (val st = state) {
+        BackupState.Idle -> Unit
+        is BackupState.Running -> Text("${st.text} Не закрывайте приложение.")
+        is BackupState.Finished -> StatusLine(st.text, st.ok)
     }
 }
 
