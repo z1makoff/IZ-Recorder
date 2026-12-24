@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -45,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -125,6 +127,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(audioMime(r))) { uri ->
         if (uri != null) Backup.saveAudio(context, r, uri)
     }
+    var renaming by remember { mutableStateOf(false) }
     var shareMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -137,6 +140,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
                 },
                 actions = {
+                    IconButton(onClick = { renaming = true }) { Icon(Icons.Default.Edit, "Переименовать") }
                     IconButton(onClick = { copyText(context, r) }) { Icon(Icons.Default.ContentCopy, "Копировать текст") }
                     Box {
                         IconButton(onClick = { shareMenu = true }) { Icon(Icons.Default.Share, "Поделиться") }
@@ -185,8 +189,8 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Воспроизвести")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0.5f, 0.75f, 1f, 1.25f).forEach { s ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
                             FilterChip(
                                 selected = speed == s,
                                 onClick = {
@@ -210,7 +214,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (r.section == Section.INBOX) {
                         OutlinedButton(onClick = {
-                            RecordingRepository.moveTo(r, Section.DICTAPHONE)
+                            RecordingRepository.moveTo(r.id, Section.DICTAPHONE)
                             Toast.makeText(context, "Перенесено в «Диктофон» — не будет удаляться", Toast.LENGTH_SHORT).show()
                         }) { Text("Хранить всегда") }
                     }
@@ -249,6 +253,15 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
         }
     }
 
+    if (renaming) RenameDialog(
+        initial = r.title,
+        onDismiss = { renaming = false },
+        onSave = { title ->
+            renaming = false
+            RecordingRepository.update(r.id) { it.copy(title = title) }
+        },
+    )
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -265,6 +278,25 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } },
         )
     }
+}
+
+@Composable
+private fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var title by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Название записи") },
+        text = {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it.replace('\n', ' ') },
+                singleLine = true,
+                placeholder = { Text("Пусто — показывать дату") },
+            )
+        },
+        confirmButton = { TextButton(onClick = { onSave(title.trim()) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }
 
 private fun transcriptText(r: Recording) =

@@ -32,6 +32,16 @@ data class Recording(
 ) {
     val text: String get() = segments.joinToString(" ") { it.text.trim() }.trim()
 
+    /** Все слова из [query] есть в названии или тексте. Регистр и «ё/е» не важны. */
+    fun matches(query: String): Boolean {
+        val words = normalize(query).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return true
+        val haystack = normalize("$title $text")
+        return words.all { it in haystack }
+    }
+
+    private fun normalize(s: String) = s.lowercase().replace('ё', 'е')
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("section", section.name)

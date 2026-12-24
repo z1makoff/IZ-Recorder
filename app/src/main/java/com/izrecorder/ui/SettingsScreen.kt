@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.izrecorder.AppSettings
 import com.izrecorder.Feedback
 import com.izrecorder.Settings
 import com.izrecorder.WhisperModel
@@ -58,6 +59,7 @@ import com.izrecorder.transcribe.ModelManager
 import com.izrecorder.transcribe.ModelState
 import com.izrecorder.transcribe.Transcriber
 import com.izrecorder.trigger.ShortcutToggleService
+import com.izrecorder.trigger.TriggerMode
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -88,7 +90,19 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
                 Text("Включать/выключать запись нажатиями", Modifier.weight(1f))
                 Switch(s.volumeTriggerEnabled, { v -> Settings.update { it.copy(volumeTriggerEnabled = v) } })
             }
-            SliderSetting(
+            ChoiceChips(TriggerMode.entries, s.triggerMode, label = {
+                when (it) {
+                    TriggerMode.ALTERNATE -> "Вверх-вниз-вверх-вниз"
+                    TriggerMode.COUNT -> "Несколько нажатий подряд"
+                }
+            }) { v -> Settings.update { it.copy(triggerMode = v) } }
+            Text(
+                if (s.triggerMode == TriggerMode.ALTERNATE)
+                    "Можно начинать с любой кнопки. Случайно, регулируя громкость, так не нажать."
+                else "Может сработать случайно, если быстро менять громкость.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (s.triggerMode == TriggerMode.COUNT) SliderSetting(
                 "Количество нажатий: ${s.pressCount}",
                 "Любая кнопка громкости — вверх или вниз, в любом сочетании.",
                 s.pressCount.toFloat(), 3f..10f, steps = 6,
@@ -182,7 +196,7 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
 
             HorizontalDivider()
             Header("Инструкция")
-            Text(instructions(s.pressCount), style = MaterialTheme.typography.bodyMedium)
+            Text(instructions(s), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -232,14 +246,15 @@ private fun ModelStatus() {
     }
     when (val st = state) {
         ModelState.Ready -> StatusLine("Модель скачана", true)
-        is ModelState.Downloading -> Text(
+        is ModelState.Downloading -> if (st.waitingForWifi) Column {
+            Text("Скачается, когда появится Wi‑Fi")
+            DownloadModelButton(model, "Скачать сейчас") { state = ModelManager.state(context, model) }
+        } else Text(
             "Скачивается: ${st.downloaded / 1_048_576} / ${if (st.total > 0) st.total / 1_048_576 else "?"} МБ"
         )
         is ModelState.Missing, is ModelState.Failed -> Column {
             if (st is ModelState.Failed) Text("Ошибка: ${st.reason}", color = MaterialTheme.colorScheme.error)
-            Button(onClick = { ModelManager.ensureDownload(context, model); state = ModelManager.state(context, model) }) {
-                Text("Скачать модель")
-            }
+            DownloadModelButton(model, "Скачать модель") { state = ModelManager.state(context, model) }
         }
     }
 }
@@ -285,7 +300,7 @@ private fun requestIgnoreBattery(context: android.content.Context) {
     )
 }
 
-private fun instructions(pressCount: Int) = """
+private fun instructions(s: AppSettings) = """
 1. Разрешите микрофон и уведомления (кнопка выше).
 
 2. Включите службу «IZ Recorder — кнопки громкости»:
@@ -299,7 +314,10 @@ private fun instructions(pressCount: Int) = """
 
 5. Скачайте модель распознавания (один раз, лучше по Wi‑Fi).
 
-Как пользоваться: $pressCount быстрых нажатий любой кнопки громкости — длинная вибрация, запись пошла. Ещё столько же нажатий — две вибрации, запись остановлена и уходит на расшифровку. Три коротких вибрации — что-то пошло не так.
+Как пользоваться: ${
+    if (s.triggerMode == TriggerMode.ALTERNATE) "быстро нажмите громкость вверх-вниз-вверх-вниз"
+    else "быстро нажмите любую кнопку громкости ${s.pressCount} раз"
+} — одна вибрация, запись пошла. То же самое ещё раз — две вибрации, запись остановлена и уходит на расшифровку. Три коротких вибрации — что-то пошло не так.
 
 Пока идёт запись, Android всегда показывает уведомление и зелёную точку микрофона — это требование системы.
 

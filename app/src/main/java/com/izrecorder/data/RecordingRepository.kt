@@ -84,9 +84,11 @@ object RecordingRepository {
     }
 
     /** Переносит запись из «Входящих» в «Диктофон», чтобы она не удалялась. */
-    fun moveTo(r: Recording, section: Section) {
-        if (r.section == section) return
+    fun moveTo(id: String, section: Section) {
         synchronized(lock) {
+            // Берём свежую версию: расшифровка могла дописать текст, пока экран показывал старую.
+            val r = get(id) ?: return
+            if (r.section == section) return
             val src = audioFile(r)
             val dst = File(dir(section), r.audioFile)
             if (!src.renameTo(dst)) {

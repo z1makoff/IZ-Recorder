@@ -83,6 +83,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
         private const val SEARCH_MS = 8_000L
         private const val BUDGET_MS = 8 * 60_000L
         private const val SR = AudioDecoder.SAMPLE_RATE
+        private const val FRAME = SR / 10 // 100 мс
         private const val NOTIFICATION_ID = 3
         /** Сколько раз подряд можно начать с одного места, прежде чем сдаться. */
         private const val MAX_STALLS = 3
@@ -100,7 +101,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
         val context = applicationContext
         val model = Settings.current.model
         if (!ModelManager.isReady(context, model)) {
-            ModelManager.ensureDownload(context, model)
+            ModelManager.autoDownload(context, model)
             return Result.success() // продолжим, когда модель скачается
         }
         WhisperLib.resetAbort()
@@ -121,7 +122,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
                         if (failures <= 1) {
                             // Возможно, файл повреждён — скачиваем заново, но только один раз.
                             ModelManager.delete(context, model)
-                            ModelManager.ensureDownload(context, model)
+                            ModelManager.autoDownload(context, model)
                         } else {
                             // Иначе получился бы бесконечный круг «скачать 190 МБ → ошибка».
                             failPending("модель распознавания не загружается. Выберите другую модель в настройках.")
@@ -257,7 +258,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
             }
             val samples = AudioDecoder.readSamples(pcm, fromSample, count)
             val chunkMs = count * 1000L / SR
-            if (isSilent(samples)) {
+            if (SpeechFilter.isSilent(samples, FRAME)) {
                 // В тишине whisper склонен «придумывать» фразы — такие куски пропускаем.
                 doneMs = endSample * 1000 / SR
                 val until = doneMs
@@ -285,7 +286,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
             val offset = doneMs
             val newSegments = (0 until n).mapNotNull { i ->
                 val text = String(WhisperLib.segmentText(ctx, i), Charsets.UTF_8).trim()
-                if (text.isEmpty() || isNoise(text) || isHallucination(text)) null
+                if (text.isEmpty() || SpeechFilter.isNoise(text) || SpeechFilter.isHallucination(text)) null
                 else Segment(offset + WhisperLib.segmentT0(ctx, i), offset + WhisperLib.segmentT1(ctx, i), text)
             }
             val lang = WhisperLib.detectedLanguage(ctx)
@@ -328,50 +329,6 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : Worker(cont
         if (target + SEARCH_MS * SR / 1000 >= total) return total
         val searchFrom = target - SEARCH_MS * SR / 1000
         val window = AudioDecoder.readSamples(pcm, searchFrom, (target - searchFrom).toInt())
-        val frame = SR / 10 // 100 мс
-        var best = window.size
-        var bestEnergy = Double.MAX_VALUE
-        var i = 0
-        while (i + frame <= window.size) {
-            var e = 0.0
-            for (j in i until i + frame) e += window[j] * window[j]
-            if (e < bestEnergy) {
-                bestEnergy = e
-                best = i + frame / 2
-            }
-            i += frame
-        }
-        return searchFrom + best
-    }
-
-    /** Почти тишина: самые громкие 100-мс отрезки куска тише примерно −45 дБ. */
-    private fun isSilent(samples: FloatArray): Boolean {
-        val frame = SR / 10
-        var maxRms = 0.0
-        var i = 0
-        while (i + frame <= samples.size) {
-            var e = 0.0
-            for (j in i until i + frame) e += samples[j] * samples[j]
-            maxRms = maxOf(maxRms, Math.sqrt(e / frame))
-            i += frame
-        }
-        return maxRms < 0.0056
-    }
-
-    /** Типичные фразы, которые whisper выдумывает на шуме и тишине. */
-    private val hallucinations = listOf(
-        "продолжение следует", "субтитры", "редактор субтитров", "спасибо за просмотр",
-        "thanks for watching", "thank you for watching", "subtitles by", "please subscribe",
-    )
-
-    private fun isHallucination(text: String): Boolean {
-        val t = text.lowercase().trim(' ', '.', '!', '…')
-        return hallucinations.any { t.startsWith(it) }
-    }
-
-    /** Отбрасываем служебные пометки whisper вроде «[Music]» или «(шум)». */
-    private fun isNoise(text: String): Boolean {
-        val t = text.trim()
-        return (t.startsWith("[") && t.endsWith("]")) || (t.startsWith("(") && t.endsWith(")"))
+        return searchFrom + SpeechFilter.quietestPoint(window, FRAME)
     }
 }

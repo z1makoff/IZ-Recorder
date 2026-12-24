@@ -2,6 +2,7 @@ package com.izrecorder
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.izrecorder.trigger.TriggerMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -16,11 +17,13 @@ enum class WhisperModel(val fileName: String, val title: String, val sizeMb: Int
 
 data class AppSettings(
     val volumeTriggerEnabled: Boolean = true,
+    val triggerMode: TriggerMode = TriggerMode.ALTERNATE,
+    /** Только для [TriggerMode.COUNT]. */
     val pressCount: Int = 5,
     val pressGapMs: Int = 600,
     /** 0 — без ограничения. */
     val maxDurationMin: Int = 30,
-    val startVibrationMs: Int = 3000,
+    val startVibrationMs: Int = 500,
     val stopVibrationMs: Int = 600,
     val inboxRetentionDays: Int = 30,
     val model: WhisperModel = WhisperModel.SMALL,
@@ -30,6 +33,7 @@ data class AppSettings(
 
 object Settings {
     private const val PREFS = "settings"
+    private const val VERSION = 2
     private lateinit var prefs: SharedPreferences
     private val _flow = MutableStateFlow(AppSettings())
     val flow: StateFlow<AppSettings> get() = _flow
@@ -37,13 +41,25 @@ object Settings {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrate()
         _flow.value = load()
+    }
+
+    /** Во 2-й версии вибрация по умолчанию стала короче: прежние 3 с заглушали начало записи. */
+    private fun migrate() {
+        if (prefs.getInt("version", 1) >= VERSION) return
+        prefs.edit().apply {
+            if (prefs.getInt("startVibrationMs", 0) == 3000) remove("startVibrationMs")
+            putInt("version", VERSION)
+        }.apply()
     }
 
     private fun load(): AppSettings {
         val d = AppSettings()
         return AppSettings(
             volumeTriggerEnabled = prefs.getBoolean("volumeTriggerEnabled", d.volumeTriggerEnabled),
+            triggerMode = runCatching { TriggerMode.valueOf(prefs.getString("triggerMode", d.triggerMode.name)!!) }
+                .getOrDefault(d.triggerMode),
             pressCount = prefs.getInt("pressCount", d.pressCount),
             pressGapMs = prefs.getInt("pressGapMs", d.pressGapMs),
             maxDurationMin = prefs.getInt("maxDurationMin", d.maxDurationMin),
@@ -60,6 +76,7 @@ object Settings {
         val s = block(_flow.value)
         prefs.edit()
             .putBoolean("volumeTriggerEnabled", s.volumeTriggerEnabled)
+            .putString("triggerMode", s.triggerMode.name)
             .putInt("pressCount", s.pressCount)
             .putInt("pressGapMs", s.pressGapMs)
             .putInt("maxDurationMin", s.maxDurationMin)

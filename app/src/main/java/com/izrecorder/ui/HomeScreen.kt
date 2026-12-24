@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
@@ -41,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -62,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.izrecorder.AppSettings
 import com.izrecorder.Settings
 import com.izrecorder.data.Recording
 import com.izrecorder.data.RecordingRepository
@@ -73,6 +77,7 @@ import com.izrecorder.recorder.RecorderService
 import com.izrecorder.transcribe.ModelManager
 import com.izrecorder.transcribe.ModelState
 import com.izrecorder.transcribe.Transcriber
+import com.izrecorder.trigger.TriggerMode
 import kotlinx.coroutines.delay
 
 @Composable
@@ -86,7 +91,9 @@ fun HomeScreen(
     val all by RecordingRepository.all.collectAsState()
     var tab by rememberSaveable { mutableStateOf(0) }
     val section = if (tab == 0) Section.DICTAPHONE else Section.INBOX
-    val items = all.filter { it.section == section }
+    var query by rememberSaveable { mutableStateOf("") }
+    val found = remember(all, query) { all.filter { it.matches(query) } }
+    val items = found.filter { it.section == section }
     val settings by Settings.flow.collectAsState()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
@@ -110,13 +117,28 @@ fun HomeScreen(
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item { SetupCard(tick, requestPermissions, onSettings) }
             item { RecordCard() }
+            if (all.isNotEmpty()) item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    singleLine = true,
+                    placeholder = { Text("Поиск по названию и тексту") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, "Очистить поиск")
+                        }
+                    },
+                )
+            }
             item {
                 TabRow(selectedTabIndex = tab) {
                     Tab(tab == 0, onClick = { tab = 0 }, text = {
-                        Text("Диктофон (${all.count { it.section == Section.DICTAPHONE }})")
+                        Text("Диктофон (${found.count { it.section == Section.DICTAPHONE }})")
                     })
                     Tab(tab == 1, onClick = { tab = 1 }, text = {
-                        Text("Входящие (${all.count { it.section == Section.INBOX }})")
+                        Text("Входящие (${found.count { it.section == Section.INBOX }})")
                     })
                 }
             }
@@ -138,7 +160,8 @@ fun HomeScreen(
             }
             if (items.isEmpty()) item {
                 Text(
-                    if (section == Section.DICTAPHONE) "Записей пока нет" else "Пусто",
+                    if (query.isNotBlank()) "Ничего не найдено"
+                    else if (section == Section.DICTAPHONE) "Записей пока нет" else "Пусто",
                     Modifier.padding(24.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -195,7 +218,7 @@ private fun RecordCard() {
                 val limit = if (settings.maxDurationMin > 0) "автостоп через ${settings.maxDurationMin} мин" else "без ограничения"
                 Text(
                     if (settings.volumeTriggerEnabled)
-                        "Или ${settings.pressCount} раз быстро нажмите любую кнопку громкости · $limit"
+                        "Или ${triggerHint(settings)} · $limit"
                     else limit,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -203,6 +226,11 @@ private fun RecordCard() {
             }
         }
     }
+}
+
+private fun triggerHint(s: AppSettings) = when (s.triggerMode) {
+    TriggerMode.ALTERNATE -> "быстро нажмите громкость: вверх-вниз-вверх-вниз"
+    TriggerMode.COUNT -> "${s.pressCount} раз быстро нажмите любую кнопку громкости"
 }
 
 @Composable
@@ -240,13 +268,21 @@ private fun SetupCard(tick: Int, requestPermissions: () -> Unit, onSettings: () 
                 ) { context.startActivity(Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
             when (val m = modelState) {
-                is ModelState.Missing, is ModelState.Failed -> SetupItem(
-                    "Скачайте модель распознавания (${Settings.current.model.sizeMb} МБ, один раз)" +
-                        if (m is ModelState.Failed) " — ${m.reason}" else "",
-                    "Скачать",
-                ) { ModelManager.ensureDownload(context); modelState = ModelManager.state(context) }
+                is ModelState.Missing, is ModelState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Скачайте модель распознавания (${Settings.current.model.sizeMb} МБ, один раз)" +
+                            if (m is ModelState.Failed) " — ${m.reason}" else "",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    DownloadModelButton(Settings.current.model, "Скачать") { modelState = ModelManager.state(context) }
+                }
                 is ModelState.Downloading -> Column {
-                    Text("Скачивается модель распознавания…")
+                    Text(if (m.waitingForWifi) "Модель распознавания скачается, когда появится Wi‑Fi" else "Скачивается модель распознавания…")
+                    if (m.waitingForWifi) DownloadModelButton(Settings.current.model, "Скачать сейчас") {
+                        modelState = ModelManager.state(context)
+                    }
                     if (m.total > 0) LinearProgressIndicator(
                         progress = { m.downloaded.toFloat() / m.total },
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),

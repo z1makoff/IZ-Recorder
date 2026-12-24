@@ -4,6 +4,7 @@ import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import com.izrecorder.Settings
 import com.izrecorder.WhisperModel
@@ -12,7 +13,7 @@ import java.io.File
 sealed interface ModelState {
     data object Ready : ModelState
     data object Missing : ModelState
-    data class Downloading(val downloaded: Long, val total: Long) : ModelState
+    data class Downloading(val downloaded: Long, val total: Long, val waitingForWifi: Boolean = false) : ModelState
     data class Failed(val reason: String) : ModelState
 }
 
@@ -47,21 +48,43 @@ object ModelManager {
             val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
             val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
             val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
             return when (status) {
                 DownloadManager.STATUS_FAILED -> ModelState.Failed("ошибка загрузки")
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     finish(context, model, id)
                     if (isReady(context, model)) ModelState.Ready else ModelState.Failed("файл повреждён")
                 }
-                else -> ModelState.Downloading(done, total)
+                else -> ModelState.Downloading(
+                    done, total,
+                    waitingForWifi = status == DownloadManager.STATUS_PAUSED &&
+                        reason == DownloadManager.PAUSED_QUEUED_FOR_WIFI,
+                )
             }
         }
     }
 
-    /** Запускает загрузку, если модели ещё нет и она не качается. */
-    fun ensureDownload(context: Context, model: WhisperModel = Settings.current.model) {
+    /** Нет Wi‑Fi: загрузка пойдёт через мобильную сеть (или сеть с лимитом трафика). */
+    fun isMetered(context: Context): Boolean =
+        context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
+    /** Загрузка без участия пользователя: только по Wi‑Fi. Иначе он запустит её сам кнопкой в приложении. */
+    fun autoDownload(context: Context, model: WhisperModel) {
+        if (!isMetered(context)) ensureDownload(context, model, allowMetered = false)
+    }
+
+    /**
+     * Запускает загрузку, если модели ещё нет и она не качается.
+     * [allowMetered] — пользователь согласился качать через мобильную сеть.
+     */
+    fun ensureDownload(context: Context, model: WhisperModel, allowMetered: Boolean) {
         val s = state(context, model)
-        if (s is ModelState.Ready || s is ModelState.Downloading) return
+        if (s is ModelState.Ready) return
+        if (s is ModelState.Downloading) {
+            if (!(s.waitingForWifi && allowMetered)) return
+            // Условия начатой загрузки изменить нельзя — начинаем заново.
+            context.getSystemService(DownloadManager::class.java).remove(prefs(context).getLong("id_${model.name}", -1))
+        }
         val part = partFile(context, model)
         part.delete()
         val request = DownloadManager.Request(Uri.parse(model.url))
@@ -69,7 +92,7 @@ object ModelManager {
             .setDescription(model.title)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setDestinationUri(Uri.fromFile(part))
-            .setAllowedOverMetered(true)
+            .setAllowedOverMetered(allowMetered)
         val id = context.getSystemService(DownloadManager::class.java).enqueue(request)
         prefs(context).edit().putLong("id_${model.name}", id).remove("err_${model.name}").apply()
     }

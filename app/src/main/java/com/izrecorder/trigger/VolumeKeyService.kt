@@ -21,7 +21,7 @@ import com.izrecorder.recorder.RecorderController
 
 /**
  * Служба специальных возможностей, которая следит только за кнопками громкости:
- * N быстрых нажатий любой из них (вверх или вниз, в любом сочетании) включает или выключает запись.
+ * условный сигнал (см. [PressDetector]) включает или выключает запись.
  *
  * Экран включён: нажатия приходят в [onKeyEvent]. Они не перехватываются — громкость меняется
  * как обычно, а после срабатывания возвращается к прежнему уровню.
@@ -38,8 +38,7 @@ class VolumeKeyService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var count = 0
-    private var lastPress = 0L
+    private val detector = PressDetector()
     private var savedVolumes: Map<Int, Int> = emptyMap()
     private var session: MediaSession? = null
 
@@ -75,24 +74,20 @@ class VolumeKeyService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
-        onPress(event.eventTime, restoreVolume = true)
+        onPress(event.keyCode == KeyEvent.KEYCODE_VOLUME_UP, event.eventTime, restoreVolume = true)
         return false
     }
 
-    /** Одно нажатие любой кнопки громкости. [now] — по SystemClock.uptimeMillis(). */
-    private fun onPress(now: Long, restoreVolume: Boolean) {
+    /** Одно нажатие кнопки громкости. [now] — по SystemClock.uptimeMillis(). */
+    private fun onPress(up: Boolean, now: Long, restoreVolume: Boolean) {
         val settings = Settings.current
         if (!settings.volumeTriggerEnabled) return
 
-        if (count == 0 || now - lastPress > settings.pressGapMs) {
-            count = 0
+        val result = detector.press(up, now, settings.triggerMode, settings.pressCount, settings.pressGapMs)
+        if (result == PressDetector.Result.STARTED) {
             savedVolumes = if (restoreVolume) snapshotVolumes() else emptyMap()
         }
-        lastPress = now
-        count++
-
-        if (count >= settings.pressCount) {
-            count = 0
+        if (result == PressDetector.Result.TRIGGERED) {
             val toRestore = savedVolumes
             // Последнее нажатие система применит после нас — восстанавливаем громкость чуть позже.
             if (toRestore.isNotEmpty()) handler.postDelayed({ restoreVolumes(toRestore) }, 400)
@@ -116,7 +111,7 @@ class VolumeKeyService : AccessibilityService() {
             s.setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 100, 50) {
                 override fun onAdjustVolume(direction: Int) {
                     // direction = 0 — запрос «показать громкость», это не нажатие.
-                    if (direction != 0) onPress(SystemClock.uptimeMillis(), restoreVolume = false)
+                    if (direction != 0) onPress(direction > 0, SystemClock.uptimeMillis(), restoreVolume = false)
                 }
             })
             // Android отдаёт кнопки громкости только «играющему» сеансу. Звука при этом нет.

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "whisper.h"
 
@@ -37,6 +38,15 @@ bool on_abort(void *) {
 
 whisper_context *ctx_of(jlong ptr) {
     return reinterpret_cast<whisper_context *>(ptr);
+}
+
+// Встроенный автовыбор whisper перебирает около ста языков и на коротких фразах ошибается
+// (русский принимает за украинский, болгарский и т. п.). Нам нужны только два.
+const char *detect_en_ru(whisper_context *ctx, const float *data, int n, int threads) {
+    if (whisper_pcm_to_mel(ctx, data, n, threads) != 0) return "auto";
+    std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+    if (whisper_lang_auto_detect(ctx, 0, threads, probs.data()) < 0) return "auto";
+    return probs[whisper_lang_id("ru")] >= probs[whisper_lang_id("en")] ? "ru" : "en";
 }
 
 } // namespace
@@ -91,7 +101,7 @@ Java_com_izrecorder_transcribe_WhisperLib_transcribe(
     params.translate = false;
     params.no_context = true;
     params.suppress_blank = true;
-    params.language = lang_str.empty() ? "auto" : lang_str.c_str();
+    params.language = lang_str.c_str();
     params.detect_language = false;
 
     ProgressCtx progress{env, listener, nullptr};
@@ -111,6 +121,11 @@ Java_com_izrecorder_transcribe_WhisperLib_transcribe(
 
     jsize n = env->GetArrayLength(samples);
     jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    if (lang_str.empty() || lang_str == "auto") {
+        // У моделей «только английский» выбирать нечего.
+        lang_str = whisper_is_multilingual(ctx) ? detect_en_ru(ctx, data, (int) n, params.n_threads) : "en";
+        params.language = lang_str.c_str();
+    }
     int rc = whisper_full(ctx, params, data, (int) n);
     env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
 
