@@ -9,8 +9,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.izrecorder.trigger.VolumeKeyService
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +51,27 @@ fun isAccessibilityServiceEnabled(context: Context, cls: Class<*>): Boolean {
 }
 
 fun isVolumeServiceEnabled(context: Context) = isAccessibilityServiceEnabled(context, VolumeKeyService::class.java)
+
+/**
+ * Служба включена в настройках, но система её не подключила (бывает после обновления приложения):
+ * нажатия кнопок до неё не доходят. Сразу после запуска приложения подключение занимает
+ * пару секунд, поэтому сообщаем не раньше чем через [SERVICE_CONNECT_WAIT_MS].
+ */
+@Composable
+fun rememberVolumeServiceStuck(enabled: Boolean): Boolean {
+    val running by VolumeKeyService.running.collectAsState()
+    var stuck by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, running) {
+        stuck = false
+        if (enabled && !running) {
+            delay(SERVICE_CONNECT_WAIT_MS)
+            stuck = true
+        }
+    }
+    return stuck
+}
+
+private const val SERVICE_CONNECT_WAIT_MS = 5_000L
 
 fun isIgnoringBatteryOptimizations(context: Context): Boolean =
     context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)

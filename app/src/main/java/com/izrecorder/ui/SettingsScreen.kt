@@ -69,6 +69,8 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
     val s by Settings.flow.collectAsState()
     val problems = remember(tick) { setupProblems(context) }
     val shortcutEnabled = remember(tick) { isAccessibilityServiceEnabled(context, ShortcutToggleService::class.java) }
+    val volumeServiceEnabled = remember(tick) { isVolumeServiceEnabled(context) }
+    val serviceStuck = rememberVolumeServiceStuck(volumeServiceEnabled)
     val batteryOk = remember(tick) { isIgnoringBatteryOptimizations(context) }
 
     Scaffold(
@@ -113,8 +115,12 @@ fun SettingsScreen(tick: Int, requestPermissions: () -> Unit, onBack: () -> Unit
                 s.pressGapMs.toFloat(), 300f..1200f, steps = 8,
             ) { v -> Settings.update { it.copy(pressGapMs = (v / 100).roundToInt() * 100) } }
             StatusLine(
-                if (SetupProblem.VOLUME_SERVICE in problems) "Служба «кнопки громкости» выключена" else "Служба «кнопки громкости» включена",
-                ok = SetupProblem.VOLUME_SERVICE !in problems,
+                when {
+                    !volumeServiceEnabled -> "Служба «кнопки громкости» выключена"
+                    serviceStuck -> "Служба «кнопки громкости» включена, но не работает. Выключите её и включите снова в спец. возможностях"
+                    else -> "Служба «кнопки громкости» включена"
+                },
+                ok = volumeServiceEnabled && !serviceStuck,
             )
 
             HorizontalDivider()

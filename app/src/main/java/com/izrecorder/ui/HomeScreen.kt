@@ -245,7 +245,11 @@ private fun SetupCard(tick: Int, requestPermissions: () -> Unit, onSettings: () 
             delay(1000)
         }
     }
-    if (problems.isEmpty() && modelState is ModelState.Ready) return
+    val settings by Settings.flow.collectAsState()
+    val serviceStuck = rememberVolumeServiceStuck(
+        settings.volumeTriggerEnabled && SetupProblem.VOLUME_SERVICE !in problems
+    )
+    if (problems.isEmpty() && !serviceStuck && modelState is ModelState.Ready) return
 
     Card(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -264,6 +268,13 @@ private fun SetupCard(tick: Int, requestPermissions: () -> Unit, onSettings: () 
                 SetupItem(
                     "Включите службу «IZ Recorder — кнопки громкости» в специальных возможностях. " +
                         "Если переключатель серый — сначала «Разрешить ограниченные настройки» (см. Настройки → Инструкция).",
+                    "Открыть",
+                ) { context.startActivity(Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+            if (serviceStuck) {
+                SetupItem(
+                    "Служба «IZ Recorder — кнопки громкости» включена, но не работает: запись кнопками не запустится. " +
+                        "Выключите её и включите снова.",
                     "Открыть",
                 ) { context.startActivity(Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }

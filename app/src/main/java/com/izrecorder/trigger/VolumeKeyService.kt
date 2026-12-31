@@ -18,6 +18,8 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.izrecorder.Settings
 import com.izrecorder.recorder.RecorderController
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Служба специальных возможностей, которая следит только за кнопками громкости:
@@ -33,8 +35,16 @@ import com.izrecorder.recorder.RecorderController
  */
 class VolumeKeyService : AccessibilityService() {
 
-    private companion object {
-        const val TAG = "VolumeKeyService"
+    companion object {
+        private const val TAG = "VolumeKeyService"
+
+        /** Последнее нажатие система применяет после нас, поэтому громкость возвращаем чуть позже. */
+        const val VOLUME_RESTORE_DELAY_MS = 400L
+
+        private val _running = MutableStateFlow(false)
+
+        /** Служба действительно подключена системой, а не просто включена в настройках. */
+        val running: StateFlow<Boolean> get() = _running
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -59,6 +69,7 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        _running.value = true
         registerReceiver(
             screenReceiver,
             IntentFilter().apply {
@@ -89,8 +100,7 @@ class VolumeKeyService : AccessibilityService() {
         }
         if (result == PressDetector.Result.TRIGGERED) {
             val toRestore = savedVolumes
-            // Последнее нажатие система применит после нас — восстанавливаем громкость чуть позже.
-            if (toRestore.isNotEmpty()) handler.postDelayed({ restoreVolumes(toRestore) }, 400)
+            if (toRestore.isNotEmpty()) handler.postDelayed({ restoreVolumes(toRestore) }, VOLUME_RESTORE_DELAY_MS)
             RecorderController.toggle(this)
         }
     }
@@ -153,7 +163,13 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        _running.value = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        _running.value = false
         runCatching { unregisterReceiver(screenReceiver) }
         deactivateScreenOffListening()
         super.onDestroy()

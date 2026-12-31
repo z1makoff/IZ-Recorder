@@ -25,6 +25,7 @@ import com.izrecorder.data.Recording
 import com.izrecorder.data.RecordingRepository
 import com.izrecorder.data.Section
 import com.izrecorder.transcribe.Transcriber
+import com.izrecorder.trigger.VolumeKeyService
 import com.izrecorder.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +52,13 @@ class RecorderService : Service() {
 
         /** Короткие паузы микрофона (например, голосовой помощник) не считаем проблемой. */
         private const val SILENCE_GRACE_MS = 2_000L
+        /** Как часто проверять уровень звука, пока его ещё не было. */
+        private const val LEVEL_CHECK_MS = 2_000L
+        /**
+         * Сколько сервис живёт после остановки записи. Android 17 молча игнорирует смену громкости
+         * из фона без foreground-сервиса, а громкость после сигнала кнопками возвращается с задержкой.
+         */
+        private const val FINISH_DELAY_MS = VolumeKeyService.VOLUME_RESTORE_DELAY_MS + 400
         /** Если остановка завершилась ошибкой, более короткие записи считаем пустыми. */
         private const val MIN_SALVAGE_MS = 2_000L
         private const val MIN_SALVAGE_BYTES = 1_024L
@@ -67,11 +75,10 @@ class RecorderService : Service() {
     private var current: RecState.Recording? = null
     private var wallStart = 0L
     private val autoStop = Runnable { stopRecording() }
+    private val finish = Runnable { finishNow() }
+    private val checkLevel = Runnable { checkSoundLevel() }
 
-    /** Когда Android отключил микрофон (elapsedRealtime), 0 — микрофон работает. */
-    private var silencedSince = 0L
-    private var silencedTotalMs = 0L
-    private var silenceReported = false
+    private var silence = SilenceTracker(0)
     private val reportSilence = Runnable { onMicLost() }
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) = checkSilenced()
@@ -90,6 +97,7 @@ class RecorderService : Service() {
 
     private fun startRecording() {
         if (current != null) return
+        handler.removeCallbacks(finish) // прошлая запись ещё не успела закрыть сервис
         val settings = Settings.current
         val limitMs = settings.maxDurationMin * 60_000L
         val startedAt = SystemClock.elapsedRealtime()
@@ -119,14 +127,12 @@ class RecorderService : Service() {
         current = RecState.Recording(id, startedAt, limitMs).also { _state.value = it }
         if (limitMs > 0) handler.postDelayed(autoStop, limitMs)
         Feedback.started(this)
-        watch(rec)
+        watch(rec, startedAt)
     }
 
-    /** Следит за тем, что запись действительно идёт: ловит сбои и отключение микрофона системой. */
-    private fun watch(rec: MediaRecorder) {
-        silencedSince = 0L
-        silencedTotalMs = 0L
-        silenceReported = false
+    /** Следит за тем, что запись действительно идёт: ловит сбои, отключение микрофона и нулевой звук. */
+    private fun watch(rec: MediaRecorder, startedAt: Long) {
+        silence = SilenceTracker(startedAt)
         rec.setOnErrorListener { mr, what, extra ->
             Log.e(TAG, "recorder error what=$what extra=$extra")
             if (mr === recorder) stopRecording(failed = true)
@@ -134,6 +140,9 @@ class RecorderService : Service() {
         runCatching { rec.registerAudioRecordingCallback(mainExecutor, recordingCallback) }
             .onFailure { Log.w(TAG, "cannot watch microphone state", it) }
         checkSilenced() // микрофон мог быть занят уже в момент старта
+        // Первый вызов всегда возвращает 0 и только включает измерение.
+        runCatching { rec.maxAmplitude }
+        handler.postDelayed(checkLevel, LEVEL_CHECK_MS)
     }
 
     /** Во время звонка или при занятом микрофоне Android не прерывает запись, а подаёт в неё тишину. */
@@ -141,37 +150,53 @@ class RecorderService : Service() {
         val rec = recorder ?: return
         // null бывает в момент переключения: состояние неизвестно, ждём следующего события.
         val config = runCatching { rec.activeRecordingConfiguration }.getOrNull() ?: return
-        val silenced = config.isClientSilenced
-        if (silenced && silencedSince == 0L) {
-            silencedSince = SystemClock.elapsedRealtime()
-            handler.postDelayed(reportSilence, SILENCE_GRACE_MS)
-        } else if (!silenced && silencedSince != 0L) {
-            closeSilence()
-            if (silenceReported) {
-                silenceReported = false
-                Feedback.micRestored(this)
-                updateNotification()
-                App.notifyProblem(
-                    this, "Микрофон снова работает. Без звука записалось ${silencedTotalMs / 1000} с.", "был пропуск в записи",
-                )
-            }
+        when (silence.onPolicy(config.isClientSilenced, SystemClock.elapsedRealtime())) {
+            SilenceTracker.Change.LOST -> handler.postDelayed(reportSilence, SILENCE_GRACE_MS)
+            SilenceTracker.Change.RESTORED -> onMicBack()
+            SilenceTracker.Change.NONE -> Unit
         }
     }
 
-    private fun closeSilence() {
+    /**
+     * Android может подавать в запись нули и без предупреждения, поэтому после старта проверяем
+     * сам звук. Как только он появился, проверка заканчивается.
+     */
+    private fun checkSoundLevel() {
+        val rec = recorder ?: return
+        val amplitude = runCatching { rec.maxAmplitude }
+            .onFailure { Log.w(TAG, "cannot read sound level", it) }
+            .getOrNull() ?: return
+        val change = silence.onLevel(amplitude, SystemClock.elapsedRealtime())
+        if (change == SilenceTracker.Change.RESTORED) onMicBack()
+        if (silence.heardSound) return
+        onMicLost()
+        handler.postDelayed(checkLevel, LEVEL_CHECK_MS)
+    }
+
+    private fun onMicBack() {
         handler.removeCallbacks(reportSilence)
-        if (silencedSince != 0L) silencedTotalMs += SystemClock.elapsedRealtime() - silencedSince
-        silencedSince = 0L
+        if (!silence.reported) return
+        silence.clearReported()
+        Feedback.micRestored(this)
+        updateNotification()
+        val seconds = silence.totalMs(SystemClock.elapsedRealtime()) / 1000
+        App.notifyProblem(this, "Микрофон снова работает. Без звука записалось $seconds с.", "был пропуск в записи")
     }
 
     private fun onMicLost() {
-        if (current == null) return
-        silenceReported = true
+        if (current == null || !silence.report()) return
         Feedback.error(this)
         updateNotification()
-        App.notifyProblem(
-            this, "Идёт звонок или микрофон занят другим приложением. Сейчас записывается тишина.", "микрофон отключён",
-        )
+        if (silence.blockedBySystem) {
+            App.notifyProblem(
+                this, "Идёт звонок или микрофон занят другим приложением. Сейчас записывается тишина.", "микрофон отключён",
+            )
+        } else {
+            App.notifyProblem(
+                this, "С микрофона не поступает звук. Проверьте, не выключен ли доступ к микрофону в шторке, " +
+                    "и запустите запись заново.", "записывается тишина",
+            )
+        }
     }
 
     private fun updateNotification() {
@@ -191,6 +216,8 @@ class RecorderService : Service() {
             val r = MediaRecorder(this)
             try {
                 r.setAudioSource(MediaRecorder.AudioSource.MIC)
+                // Иначе звук отдадут приложению, которое начнёт запись позже, а нам достанется тишина.
+                r.setPrivacySensitive(true)
                 r.setOutputFormat(format)
                 r.setAudioEncoder(encoder)
                 r.setAudioChannels(1)
@@ -210,13 +237,13 @@ class RecorderService : Service() {
         return null
     }
 
-    /** [failed] — запись прервал сбой, а не пользователь или автостоп. */
-    private fun stopRecording(failed: Boolean = false) {
+    /** [failed] — запись прервал сбой, а не пользователь или автостоп. [destroying] — сервис уже закрывают. */
+    private fun stopRecording(failed: Boolean = false, destroying: Boolean = false) {
         val rec = current ?: run { stopSelf(); return }
         handler.removeCallbacks(autoStop)
-        closeSilence()
-        val silentMs = if (silenceReported) silencedTotalMs else 0
-        silenceReported = false
+        handler.removeCallbacks(reportSilence)
+        handler.removeCallbacks(checkLevel)
+        val silentMs = if (silence.reported) silence.totalMs(SystemClock.elapsedRealtime()) else 0
         val file = outputFile
         val elapsed = SystemClock.elapsedRealtime() - rec.startedAt
         var ok = !failed
@@ -269,9 +296,27 @@ class RecorderService : Service() {
             Feedback.error(this)
             if (failed) App.notifyProblem(this, "Произошёл сбой записи, сохранить ничего не удалось.", "запись прервалась")
         }
+        if (destroying) {
+            finishNow()
+            return
+        }
+        // Уведомление «Идёт запись» на эти доли секунды уже неверно.
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildFinishedNotification())
+        handler.postDelayed(finish, FINISH_DELAY_MS)
+    }
+
+    private fun finishNow() {
+        handler.removeCallbacks(finish)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+
+    private fun buildFinishedNotification(): Notification =
+        NotificationCompat.Builder(this, App.CHANNEL_RECORDING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Запись остановлена")
+            .setSilent(true)
+            .build()
 
     private fun probeDuration(file: File): Long? = runCatching {
         MediaMetadataRetriever().use { mmr ->
@@ -300,7 +345,7 @@ class RecorderService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (silenceReported) "Микрофон отключён, записывается тишина"
+        val text = if (silence.reported) "Микрофон отключён, записывается тишина"
         else if (limitMs > 0) "Автостоп через ${limitMs / 60_000} мин" else "Без ограничения по времени"
         return NotificationCompat.Builder(this, App.CHANNEL_RECORDING)
             .setSmallIcon(R.drawable.ic_notification)
@@ -318,7 +363,8 @@ class RecorderService : Service() {
 
     override fun onDestroy() {
         // Если сервис останавливают посреди записи — сохраняем то, что успели записать.
-        if (current != null) stopRecording()
+        if (current != null) stopRecording(destroying = true)
+        handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }
